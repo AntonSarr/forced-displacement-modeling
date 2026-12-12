@@ -1,0 +1,153 @@
+---
+title: "MA678 — Final Project"
+subtitle: "Predictors preprocessing"
+author: "Anton Saroka"
+date: "2026-12-05"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(dplyr)
+library(ggplot2)
+library(lubridate)
+```
+
+# 1. Energy prices
+
+Source (Syria): https://microdata.worldbank.org/catalog/6132
+Source: https://microdata.worldbank.org/catalog/6134
+
+```{r}
+energy_prices_raw = read.csv('data/raw/WLD_RTEP_mkt_2026-11-17.csv')
+syr_energy_prices_raw = read.csv('data/raw/SYR_RTEP_mkt_2011_2025-11-24.csv')
+
+head(energy_prices_raw, 1)
+```
+
+```{r}
+process_energy_prices = function(data) {
+  energy_prices_raw |>
+    mutate(
+      ORIGIN_CODE = ISO3,
+      FUEL_PRICE_MONTH = as.Date(price_date),
+      MONTH = as.Date(price_date) %m+% months(1),
+      O_PRICE_FUEL_DIESEL = o_fuel_diesel,
+      C_PRICE_FUEL_DIESEL = c_fuel_diesel,
+      OC_CHNG_RAT_FUEL_DIESEL = 
+        (C_PRICE_FUEL_DIESEL - O_PRICE_FUEL_DIESEL) / O_PRICE_FUEL_DIESEL,
+      L_PRICE_FUEL_DIESEL = l_fuel_diesel,
+      H_PRICE_FUEL_DIESEL = h_fuel_diesel,
+      HL_CHNG_RAT_FUEL_DIESEL = 
+        (H_PRICE_FUEL_DIESEL - L_PRICE_FUEL_DIESEL) / L_PRICE_FUEL_DIESEL,
+    ) |>
+    group_by(ORIGIN_CODE, MONTH) |> 
+    summarise(
+      MAX_OC_CHNG_RAT_FUEL_DIESEL = max(OC_CHNG_RAT_FUEL_DIESEL),
+      MAX_HL_CHNG_RAT_FUEL_DIESEL = max(HL_CHNG_RAT_FUEL_DIESEL),
+      .groups = "drop_last"
+    ) |>
+    ungroup()
+}
+```
+
+
+```{r}
+energy_prices_predictors = process_energy_prices(energy_prices_raw) |> 
+  union_all(process_energy_prices(syr_energy_prices_raw))
+
+head(energy_prices_predictors, 1)
+```
+
+```{r}
+summary(energy_prices_predictors)
+```
+
+```{r}
+write.csv(energy_prices_predictors, "data/processed/energy_prices_predictors.csv", row.names = FALSE)
+```
+
+
+# 2. Food prices
+
+Source: https://microdata.worldbank.org//catalog/4509
+
+```{r}
+food_prices_raw = read.csv('data/raw/WLD_RTFP_country_2026-11-17.csv')
+
+head(food_prices_raw, 1)
+```
+
+```{r}
+food_prices = food_prices_raw |>
+    transmute(
+      ORIGIN_CODE = ISO3,
+      FOOD_PRICE_MONTH = as.Date(price_date),
+      MONTH = as.Date(price_date) %m+% months(1),
+      FOOD_PRICE_INFLATION = Inflation
+    )
+
+head(food_prices, 1)
+```
+
+```{r}
+summary(food_prices)
+```
+
+```{r}
+write.csv(food_prices, "data/processed/food_price_inflation_predictors.csv", row.names = FALSE)
+```
+
+# 3. Exchange rates
+
+Source (Syria): https://microdata.worldbank.org/catalog/6157/
+Source: https://microdata.worldbank.org/catalog/6160
+
+```{r}
+fx_rates_raw = read.csv('data/raw/WLD_RTFX_mkt_2026-11-17.csv')
+syr_fx_rates_raw = read.csv('data/raw/SYR_RTFX_mkt_2011_2025-11-24.csv')
+
+head(fx_rates_raw, 1)
+```
+
+```{r}
+process_fx_rates = function(data) {
+  data |>
+    mutate(
+      ORIGIN_CODE = ISO3,
+      FX_MONTH = as.Date(price_date),
+      MONTH = as.Date(price_date) %m+% months(1),
+      O_EXCH_RATE = o_exchange_rate_unofficial,
+      C_EXCH_RATE = c_exchange_rate_unofficial,
+      OC_CHNG_RAT_EXCH_RATE = 
+        (C_EXCH_RATE - O_EXCH_RATE) / O_EXCH_RATE,
+      L_EXCH_RATE = l_exchange_rate_unofficial,
+      H_EXCH_RATE = h_exchange_rate_unofficial,
+      HL_CHNG_RAT_EXCH_RATE = 
+        (H_EXCH_RATE - L_EXCH_RATE) / L_EXCH_RATE,
+    ) |>
+    group_by(ORIGIN_CODE, MONTH) |> 
+    summarise(
+      MAX_OC_CHNG_RAT_EXCH_RATE = max(OC_CHNG_RAT_EXCH_RATE),
+      MAX_HL_CHNG_RAT_EXCH_RATE = max(HL_CHNG_RAT_EXCH_RATE),
+      .groups = "drop_last"
+    ) |>
+    ungroup()
+}
+```
+
+
+```{r}
+fx_rate_predictors = process_fx_rates(fx_rates_raw) |> 
+  union_all(process_fx_rates(syr_fx_rates_raw))
+
+head(fx_rate_predictors, 1)
+```
+
+```{r}
+summary(fx_rate_predictors)
+```
+```{r}
+write.csv(fx_rate_predictors, "data/processed/fx_rate_predictors.csv", row.names = FALSE)
+```

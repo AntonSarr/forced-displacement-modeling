@@ -1,0 +1,338 @@
+---
+title: "MA678 — Final Project"
+subtitle: "Outcome preprocessing"
+author: "Anton Saroka"
+date: "2026-11-30"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(dplyr)
+library(ggplot2)
+library(purrr)
+library(forcats)
+library(ggalluvial)
+library(countrycode)
+library(lubridate)
+```
+
+```{r}
+full_outcome_raw = read.csv("data/raw/migr_asyappctzm__custom_24623268_linear_2_0.csv")
+
+head(full_outcome_raw, 1)
+```
+
+```{r}
+summary(full_outcome_raw)
+```
+
+```{r}
+outcome_processed = full_outcome_raw |> 
+  filter(Geopolitical.entity..reporting. != 'European Union - 27 countries (from 2020)') |> 
+  transmute(
+  ORIGIN = Country.of.citizenship,
+  ORIGIN_CODE = countrycode(
+    case_match(
+      Country.of.citizenship,
+      "Namibia" ~ "NA",
+      .default = citizen
+    ), origin = "iso2c", destination = "iso3c", 
+    custom_match = c("EL" = "GRC", "UK" = "GBR")
+  ),
+  DESTINATION = Geopolitical.entity..reporting.,
+  DESTINATION_CODE = countrycode(
+    geo, origin = "iso2c", destination = "iso3c", 
+    custom_match = c("EL" = "GRC", "UK" = "GBR")
+  ),
+  MONTH = as.Date(paste0(TIME_PERIOD, "-01")),
+  YEAR = as.Date(paste0(substr(TIME_PERIOD, 1, 4), "-01-01")),
+  ASYLUM_SEEKERS = OBS_VALUE
+) |>
+  mutate(
+    ORIGIN = case_match(
+      ORIGIN,
+      "Gambia, The" ~ "Gambia",
+      "Palestine*"  ~ "Palestine",
+      .default = ORIGIN
+    )
+  )
+
+#outcome_processed
+```
+
+```{r}
+trend_monthly = 
+  outcome_processed |> 
+  group_by(MONTH) |> 
+  summarise(TOTAL_SEEKERS_K=sum(ASYLUM_SEEKERS) / 1000) |> 
+  arrange(MONTH)
+
+ggplot(trend_monthly, aes(MONTH, TOTAL_SEEKERS_K)) +
+  geom_line() + 
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") + 
+  labs(
+    x = "Year",
+    y = "Total asylum seekers (thousands)",
+    title = "Asylum seekers"
+  ) + 
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r}
+trend_monthly = 
+  outcome_processed |> 
+  group_by(MONTH) |> 
+  summarise(TOTAL_SEEKERS_K = log(1 + sum(ASYLUM_SEEKERS))) |> 
+  arrange(MONTH)
+
+ggplot(trend_monthly, aes(MONTH, TOTAL_SEEKERS_K)) +
+  geom_line() + 
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") + 
+  labs(
+    x = "Year",
+    y = "Log(1 + Total asylum seekers)",
+    title = "Log-transformed outcome"
+  ) + 
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r}
+outcome_processed |> 
+  group_by(ORIGIN) |> 
+  summarise(TOTAL_SEEKERS=sum(ASYLUM_SEEKERS)) |> 
+  arrange(desc(TOTAL_SEEKERS)) |>
+  mutate(
+    RANK     = row_number(),
+    SHARE_FROM_TOTAL  = TOTAL_SEEKERS / sum(TOTAL_SEEKERS),
+    CUM_SHARE = cumsum(SHARE_FROM_TOTAL)
+  )
+```
+
+```{r}
+trend_monthly_country = 
+  outcome_processed |> 
+  group_by(MONTH, ORIGIN) |> 
+  summarise(TOTAL_SEEKERS_K = sum(ASYLUM_SEEKERS) / 1000) |> 
+  arrange(MONTH)
+
+ggplot(trend_monthly_country |> filter(ORIGIN %in% c("Syria", "Afghanistan", "Iraq", "Pakistan", "Bangladesh")), aes(MONTH, TOTAL_SEEKERS_K, color=ORIGIN)) +
+  geom_line() + 
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") + 
+  labs(
+    x = "Year",
+    y = "Total asylum seekers (thousands)",
+    title = "Asylum seekers from the top 5 origin countries"
+  ) + 
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+
+```{r}
+flows <- outcome_processed |>
+  group_by(ORIGIN, DESTINATION) |>
+  summarise(FLOW = sum(ASYLUM_SEEKERS), .groups = "drop")
+
+flows <- flows |>
+  mutate(
+    ORIGIN      = fct_lump_n(ORIGIN, 5, w = FLOW),
+    DESTINATION = fct_lump_n(DESTINATION, 5, w = FLOW)
+  ) |>
+  group_by(ORIGIN, DESTINATION) |>
+  summarise(FLOW = sum(FLOW), .groups = "drop")
+
+flows
+
+ggplot(flows, aes(axis1 = ORIGIN, axis2 = DESTINATION, y = FLOW)) +
+  geom_alluvium(aes(fill = ORIGIN), width = 1/12, alpha = 0.7) +
+  geom_stratum(width = 1/12, fill = "grey90", color = "grey40") +
+  geom_text(stat = "stratum", aes(label = after_stat(stratum)), size = 3) +
+  scale_x_discrete(limits = c("ORIGIN", "DESTINATION"), expand = c(.05, .05)) +
+  theme_minimal() +
+  theme(legend.position = "none") + 
+  labs(
+    title = "Asylum seeker flows between top 5 origins and top 5 destinations"
+  )
+```
+```{r}
+outcome_processed |> 
+  filter(DESTINATION == "Germany") |>
+  group_by(ORIGIN) |> 
+  summarise(TOTAL_SEEKERS=sum(ASYLUM_SEEKERS)) |> 
+  arrange(desc(TOTAL_SEEKERS)) |>
+  mutate(
+    RANK     = row_number(),
+    SHARE_FROM_TOTAL  = TOTAL_SEEKERS / sum(TOTAL_SEEKERS),
+    CUM_SHARE = cumsum(SHARE_FROM_TOTAL)
+  )
+```
+
+```{r}
+outcome_processed |> 
+  filter(DESTINATION == "France") |>
+  group_by(ORIGIN) |> 
+  summarise(TOTAL_SEEKERS=sum(ASYLUM_SEEKERS)) |> 
+  arrange(desc(TOTAL_SEEKERS)) |>
+  mutate(
+    RANK     = row_number(),
+    SHARE_FROM_TOTAL  = TOTAL_SEEKERS / sum(TOTAL_SEEKERS),
+    CUM_SHARE = cumsum(SHARE_FROM_TOTAL)
+  )
+```
+
+Taking a look at a specifc origin:
+```{r}
+syria <- outcome_processed |>
+  filter(ORIGIN == "Syria")
+
+top5 <- syria |>
+  group_by(DESTINATION) |>
+  summarise(TOTAL = sum(ASYLUM_SEEKERS, na.rm = TRUE)) |>
+  slice_max(TOTAL, n = 5) |>
+  pull(DESTINATION)
+
+origin_cohort <- syria |>
+  filter(DESTINATION %in% top5) |>
+  group_by(MONTH, DESTINATION) |>
+  summarise(TOTAL_SEEKERS_K = sum(ASYLUM_SEEKERS, na.rm = TRUE) / 1000, .groups = "drop") |>
+  mutate(DESTINATION = factor(DESTINATION, levels = top5)) |>   # legend ordered by size
+  arrange(MONTH)
+
+ggplot(origin_cohort, aes(x = MONTH, y = TOTAL_SEEKERS_K, color = DESTINATION)) +
+  geom_line() +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  labs(
+    x = "Year",
+    y = "Total asylum seekers (thousands)",
+    color = "Destination",
+    title = "Asylum seekers from Syria",
+    subtitle = "Top 5 destinations"
+  ) + 
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+```
+
+Including LAG variables (flows 1—6 months before):
+```{r}
+origin_tot <- outcome_processed |>
+  group_by(ORIGIN, MONTH) |>
+  summarise(TOTAL = sum(ASYLUM_SEEKERS, na.rm = TRUE), .groups = "drop")
+
+make_origin_lag <- function(k) {
+  origin_tot |>
+    mutate(MONTH = MONTH %m+% months(k)) |>
+    rename(!!paste0("ASYLUM_SEEKERS_ORIG_LAG", k) := TOTAL)
+}
+# ---
+desin_tot <- outcome_processed |>
+  group_by(DESTINATION, MONTH) |>
+  summarise(TOTAL = sum(ASYLUM_SEEKERS, na.rm = TRUE), .groups = "drop")
+
+make_destin_lag <- function(k) {
+  desin_tot |>
+    mutate(MONTH = MONTH %m+% months(k)) |>
+    rename(!!paste0("ASYLUM_SEEKERS_DEST_LAG", k) := TOTAL)
+}
+```
+
+Includings country populations:
+```{r}
+library(WDI)
+
+wb = WDI(country = "all", indicator = "SP.POP.TOTL", start = 2007, end = 2026)
+wb = wb |> union_all(wb |> filter(year == 2025) |> mutate(year = 2026))
+
+origin_wb = wb |> 
+  transmute(
+    ORIGIN_CODE = iso3c, 
+    YEAR = as.Date(paste0(year, "-01-01")),
+    ORIGIN_POPL_M = SP.POP.TOTL / 1e6
+  )
+
+destin_wb = wb |> 
+  transmute(
+    DESTINATION_CODE = iso3c, 
+    YEAR = as.Date(paste0(year, "-01-01")),
+    DESTIN_POPL_M = SP.POP.TOTL / 1e6
+  )
+```
+
+Putting all together:
+```{r}
+
+outcome_enriched = outcome_processed |>
+  arrange(ORIGIN, DESTINATION, MONTH) |>
+  group_by(ORIGIN, DESTINATION) |>
+  mutate(
+    ASYLUM_SEEKERS_LAG1 = lag(ASYLUM_SEEKERS, 1),
+    LOG_ASYLUM_SEEKERS_LAG1 = log(1 + ASYLUM_SEEKERS_LAG1),
+    ASYLUM_SEEKERS_LAG2 = lag(ASYLUM_SEEKERS, 2),
+    LOG_ASYLUM_SEEKERS_LAG2 = log(1 + ASYLUM_SEEKERS_LAG2),
+    ASYLUM_SEEKERS_LAG3 = lag(ASYLUM_SEEKERS, 3),
+    LOG_ASYLUM_SEEKERS_LAG3 = log(1 + ASYLUM_SEEKERS_LAG3),
+    ASYLUM_SEEKERS_LAG4 = lag(ASYLUM_SEEKERS, 4),
+    LOG_ASYLUM_SEEKERS_LAG4 = log(1 + ASYLUM_SEEKERS_LAG4),
+    ASYLUM_SEEKERS_LAG5 = lag(ASYLUM_SEEKERS, 5),
+    LOG_ASYLUM_SEEKERS_LAG5 = log(1 + ASYLUM_SEEKERS_LAG5),
+    ASYLUM_SEEKERS_LAG6 = lag(ASYLUM_SEEKERS, 6),
+    LOG_ASYLUM_SEEKERS_LAG6 = log(1 + ASYLUM_SEEKERS_LAG6),
+    ASYLUM_SEEKERS_LEAD1 = lead(ASYLUM_SEEKERS, 1),
+    ASYLUM_SEEKERS_LEAD2 = lead(ASYLUM_SEEKERS, 2),
+    ASYLUM_SEEKERS_LEAD3 = lead(ASYLUM_SEEKERS, 3),
+    ASYLUM_SEEKERS_LEAD4 = lead(ASYLUM_SEEKERS, 4),
+    ASYLUM_SEEKERS_LEAD5 = lead(ASYLUM_SEEKERS, 5),
+    ASYLUM_SEEKERS_NEXT_6M = ASYLUM_SEEKERS + 
+      rowSums(across(ASYLUM_SEEKERS_LEAD1:ASYLUM_SEEKERS_LEAD5))
+  ) |>
+  ungroup()
+
+outcome_enriched = reduce(
+  map(1:3, make_origin_lag),
+  left_join,
+  by = c("ORIGIN", "MONTH"),
+  .init = outcome_enriched
+)
+
+outcome_enriched$LOG_ASYLUM_SEEKERS_ORIG_LAG1 = log(
+  1 + outcome_enriched$ASYLUM_SEEKERS_ORIG_LAG1
+)
+
+outcome_enriched = reduce(
+  map(1:3, make_destin_lag),
+  left_join,
+  by = c("DESTINATION", "MONTH"),
+  .init = outcome_enriched
+)
+
+outcome_enriched$LOG_ASYLUM_SEEKERS_DEST_LAG1 = log(
+  1 + outcome_enriched$ASYLUM_SEEKERS_DEST_LAG1
+)
+
+outcome_enriched = outcome_enriched |> 
+  left_join(origin_wb, by=c("ORIGIN_CODE", "YEAR")) |>
+  left_join(destin_wb, by=c("DESTINATION_CODE", "YEAR"))
+
+outcome_enriched <- outcome_enriched |>
+  mutate(ORIGIN_POPL_M = if_else(
+    ORIGIN == "Western Sahara", 
+    620000, 
+    ORIGIN_POPL_M
+  )
+)
+
+outcome_enriched
+
+```
+
+```{r}
+summary(outcome_enriched)
+```
+
+
+```{r}
+write.csv(outcome_enriched, "data/processed/outcome_enriched.csv", row.names = FALSE)
+```
+
+
+

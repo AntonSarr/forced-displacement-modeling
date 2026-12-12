@@ -1,0 +1,399 @@
+---
+title: "MA678 — Final Project"
+subtitle: "Modeling"
+author: "Anton Saroka"
+date: "2026-12-05"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(ggplot2)
+library(tidyr)
+library(dplyr)
+```
+
+# Load datasets
+
+```{r}
+outcome = read.csv("data/processed/outcome_enriched.csv")
+energy_prices = read.csv("data/processed/energy_prices_predictors.csv")
+food_price_inflation = read.csv("data/processed/food_price_inflation_predictors.csv")
+fx_rates = read.csv("data/processed/fx_rate_predictors.csv")
+
+data = outcome |>
+  left_join(energy_prices, by=c("ORIGIN_CODE", "MONTH")) |>
+  left_join(food_price_inflation, by=c("ORIGIN_CODE", "MONTH")) |>
+  left_join(fx_rates, by=c("ORIGIN_CODE", "MONTH"))
+
+data = data |> 
+  mutate(MONTH = as.Date(MONTH))
+
+head(data)
+```
+```{r}
+unique(data$DESTINATION)
+```
+
+Predict: the number of asylum applicants from each destination to each origin in the next month.
+Predictors: historical number of applicants; historical number of applicants + economic features
+
+Plan:
+1. + Set aside predictors and the outcome
+2. + Try PCA and display the results
+3. Divide the dataset into train and test
+4. Try models
+
+Models:
+0. Baseline: the number of asylum applicants is the same as in the previous 6 months
+1. Try a (non-nested?) linear mixed-effects model
+2. Try a hidden markov chain
+3. Try a recurrent neural network
+
+```{r}
+
+colnames(data)
+
+historical_outcome_predictors = c(
+  "LOG_ASYLUM_SEEKERS_LAG1", 
+  # "ASYLUM_SEEKERS_LAG2", 
+  # "ASYLUM_SEEKERS_LAG3", 
+  # "ASYLUM_SEEKERS_LAG4", 
+  # "ASYLUM_SEEKERS_LAG5", 
+  # "ASYLUM_SEEKERS_LAG6", 
+  "LOG_ASYLUM_SEEKERS_ORIG_LAG1", 
+  # "ASYLUM_SEEKERS_ORIG_LAG2", 
+  # "ASYLUM_SEEKERS_ORIG_LAG3",
+  "LOG_ASYLUM_SEEKERS_DEST_LAG1"
+  # "ASYLUM_SEEKERS_DEST_LAG2",
+  # "ASYLUM_SEEKERS_DEST_LAG3"
+)
+
+economic_predictors = c(
+  "MAX_OC_CHNG_RAT_FUEL_DIESEL",
+  "MAX_HL_CHNG_RAT_FUEL_DIESEL",
+  "FOOD_PRICE_INFLATION",
+  "MAX_OC_CHNG_RAT_EXCH_RATE",
+  "MAX_HL_CHNG_RAT_EXCH_RATE"
+)
+
+population_predictors = c(
+  "ORIGIN_POPL_M",
+  "DESTIN_POPL_M"
+)
+
+interactions = c(
+  "ORIGIN_POPL_M:FOOD_PRICE_INFLATION",
+  "ORIGIN_POPL_M:MAX_OC_CHNG_RAT_FUEL_DIESEL",
+  "ORIGIN_POPL_M:MAX_HL_CHNG_RAT_FUEL_DIESEL",
+  "ORIGIN_POPL_M:MAX_OC_CHNG_RAT_EXCH_RATE",
+  "ORIGIN_POPL_M:MAX_HL_CHNG_RAT_EXCH_RATE"
+)
+
+outcomes = c(
+  #"ASYLUM_SEEKERS",
+  "LOG_ASYLUM_SEEKERS"
+)
+
+predictors = list(
+  c(historical_outcome_predictors),
+  c(historical_outcome_predictors, interactions),
+  c(historical_outcome_predictors, economic_predictors)
+)
+
+data$LOG_ASYLUM_SEEKERS = log(1 + data$ASYLUM_SEEKERS)
+
+data1 = data[, c(predictors[[1]], outcomes)]
+data2 = data[, c(predictors[[3]], outcomes)]
+# data3 = data[, c(predictors[[3]], outcomes)]
+```
+```{r}
+length(unique(data$DESTINATION))
+```
+
+
+```{r}
+nrow(data1[complete.cases(data1), ]) / nrow(data1)
+```
+
+```{r}
+nrow(data2[complete.cases(data2), ]) / nrow(data2)
+```
+
+## PCA
+
+```{r}
+
+X = data |>
+  drop_na(all_of(c(predictors[[3]], outcomes))) |>
+  dplyr::select(all_of(c(predictors[[3]], outcomes)))
+
+pca = prcomp(X, center = TRUE, scale. = TRUE)
+
+summary(pca)
+```
+
+```{r}
+loadings = pca$rotation
+loadings[,1:3]
+```
+```{r}
+scores = pca$x
+
+data_complete <- data |>
+  drop_na(all_of(predictors[[3]]))
+
+data_pc <- data_complete |>
+  mutate(
+    PC1 = pca$x[, "PC1"],
+    PC2 = pca$x[, "PC2"],
+  )
+
+threshold_pc1 <- quantile(abs(data_pc$PC1), 0.95) 
+threshold_pc2 <- quantile(abs(data_pc$PC2), 0.95) 
+
+data_pc <- data_pc |>
+  mutate(
+    HIGH_PC1 = abs(PC1) >= threshold_pc1,
+    HIGH_PC2 = abs(PC2) >= threshold_pc2,
+  )
+
+data_pc |>
+  filter(HIGH_PC2) |>
+  arrange(desc(abs(PC2))) |>
+  dplyr::select(ORIGIN_CODE, DESTINATION_CODE, MONTH, PC2, all_of(predictors[[1]]))
+
+data
+
+ggplot(filter(data_pc, HIGH_PC2), aes(x = MONTH, y = PC2, color = ORIGIN_CODE)) +
+  #geom_point(data = filter(data_pc, !HIGH_PC2), alpha = 0.3, size = 1) +
+  geom_point(data = filter(data_pc, HIGH_PC2), size = 0.5) +
+  geom_hline(yintercept = c(-threshold_pc2, threshold_pc2), linetype = "dashed") +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  labs(
+    x = "Year",
+    y = "PC2",
+    color = "Origin",
+    title = "Asylum seekers from Syria",
+    subtitle = "Top 5 destinations"
+  ) + 
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r}
+library(forcats)
+# 1. Key
+data_pc <- data_pc |>
+  mutate(OD_KEY = paste(ORIGIN, DESTINATION, sep = " -> "))
+
+top_keys <- data_pc |>
+  group_by(OD_KEY) |>
+  summarise(AVG_PC1 = quantile(abs(PC1), 0.95) , .groups = "drop") |>
+  slice_max(AVG_PC1, n = 5) |>
+  pull(OD_KEY)
+
+# 3. Collapse everything else into "Other"
+data_pc <- data_pc |>
+  mutate(
+    OD_GROUP = fct_other(OD_KEY, keep = top_keys, other_level = "Other"),
+    OD_GROUP = fct_relevel(OD_GROUP, "Other", after = Inf)  # Other last in legend
+  )
+
+# 4. Plot: Other in grey and behind, top 5 in color on top
+ggplot(data_pc, aes(x = MONTH, y = PC1, color = OD_GROUP)) +
+  geom_point(data = filter(data_pc, OD_GROUP == "Other"), size = 0.5, alpha = 0.3) +
+  geom_point(data = filter(data_pc, OD_GROUP != "Other"), size = 0.8) +
+  geom_hline(yintercept = c(-threshold_pc1, threshold_pc1), linetype = "dashed") +
+  scale_color_manual(
+    values = c(setNames(scales::hue_pal()(length(top_keys)), top_keys),
+               Other = "grey70")
+  ) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  labs(
+    x = "Year",
+    y = "PC1",
+    color = "Origin - Destination",
+    title = "Observations with highest PC1",
+    subtitle = "Top 5 origin-destination pairs; all others grouped as Other"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+
+```{r}
+library(forcats)
+
+# 1. Key
+data_pc <- data_pc |>
+  mutate(OD_KEY = paste(ORIGIN, DESTINATION, sep = " -> "))
+
+top_keys <- data_pc |>
+  group_by(OD_KEY) |>
+  summarise(AVG_PC2 = quantile(abs(PC2), 0.95) , .groups = "drop") |>
+  slice_max(AVG_PC2, n = 5) |>
+  pull(OD_KEY)
+
+# 3. Collapse everything else into "Other"
+data_pc <- data_pc |>
+  mutate(
+    OD_GROUP = fct_other(OD_KEY, keep = top_keys, other_level = "Other"),
+    OD_GROUP = fct_relevel(OD_GROUP, "Other", after = Inf)  # Other last in legend
+  )
+
+# 4. Plot: Other in grey and behind, top 5 in color on top
+ggplot(data_pc, aes(x = MONTH, y = PC2, color = OD_GROUP)) +
+  geom_point(data = filter(data_pc, OD_GROUP == "Other"), size = 0.5, alpha = 0.3) +
+  geom_point(data = filter(data_pc, OD_GROUP != "Other"), size = 0.8) +
+  geom_hline(yintercept = c(-threshold_pc2, threshold_pc2), linetype = "dashed") +
+  scale_color_manual(
+    values = c(setNames(scales::hue_pal()(length(top_keys)), top_keys),
+               Other = "grey70")
+  ) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  labs(
+    x = "Year",
+    y = "PC2",
+    color = "Origin - Destination",
+    title = "Observations with highest PC2",
+    subtitle = "Top 5 origin-destination pairs; all others grouped as Other"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+# Modeling
+
+## Setup
+
+```{r setup-helpers}
+library(lme4)
+library(depmixS4)
+
+rmse <- function(y, yhat) sqrt(mean((y - yhat)^2, na.rm = TRUE))
+y_name <- outcomes[1] # "LOG_ASYLUM_SEEKERS"
+```
+
+## Train/test split
+
+```{r}
+library(rsample)
+
+set.seed(42)
+split <- initial_split(data[complete.cases(data), ], prop = 0.70)          # add strata = your_target for classification
+train <- training(split)
+test   <- testing(split)
+```
+
+
+## Model 0. Baseline
+
+The prediction is an average number of asylum seekers in the last 6 months:
+
+```{r model0-baseline}
+predict_baseline <- function(data) {
+  rowMeans(data[, paste0("LOG_ASYLUM_SEEKERS_LAG", 1:6)], na.rm = TRUE)
+}
+
+pred0_train <- predict_baseline(train)
+pred0_test  <- predict_baseline(test)
+```
+
+## Model 1. Linear mixed-effects model
+
+Non-nested linear mixed-effects models fit on `train`, with random intercepts for ORIGIN and DESTINATION.
+
+```{r lmm-helpers}
+fit_lmm <- function(predictor_cols, data) {
+  f <- reformulate(
+    c(predictor_cols, "(1 | ORIGIN)", "(1 | DESTINATION)"),
+    response = y_name
+  )
+  lmer(f, data = data, REML = TRUE,
+       control = lmerControl(optimizer = "bobyqa"))
+}
+
+# Predictions for unseen ORIGIN/DESTINATION levels fall back to the fixed effects
+pred_lmm <- function(fit, data) {
+  predict(fit, newdata = data, allow.new.levels = TRUE)
+}
+```
+
+### Model 1.1. Only historical outcome data
+
+```{r model1-1}
+m1_1 <- fit_lmm(predictors[[1]], train)
+pred1_1_train <- pred_lmm(m1_1, train)
+pred1_1_test  <- pred_lmm(m1_1, test)
+summary(m1_1)
+```
+
+### Model 1.2. Historical outcome + economic data
+
+```{r model1-2}
+m1_2 <- fit_lmm(predictors[[2]], train)
+pred1_2_train <- pred_lmm(m1_2, train)
+pred1_2_test  <- pred_lmm(m1_2, test)
+summary(m1_2)
+```
+
+## Comparison
+
+Rows are models, columns are train and test RMSE.
+
+```{r comparison}
+r2 <- function(obs, pred) 1 - sum((obs - pred)^2) / sum((obs - mean(obs))^2)
+
+results <- rbind(
+  "0. Baseline (6-month avg)" = c(rmse(train[[y_name]], pred0_train),
+                                  rmse(test[[y_name]],  pred0_test),
+                                  r2(train[[y_name]], pred0_train),
+                                  r2(test[[y_name]],  pred0_test)),
+  "1.1 GLMM, only outcome history" = c(rmse(train[[y_name]], pred1_1_train),
+                                       rmse(test[[y_name]],  pred1_1_test),
+                                       r2(train[[y_name]], pred1_1_train),
+                                       r2(test[[y_name]],  pred1_1_test)),
+  "1.2 GLMM, outcome + economic" = c(rmse(train[[y_name]], pred1_2_train),
+                                     rmse(test[[y_name]],  pred1_2_test),
+                                     r2(train[[y_name]], pred1_2_train),
+                                     r2(test[[y_name]],  pred1_2_test))
+)
+colnames(results) <- c("Train RMSE", "Test RMSE", "Train R²", "Test R²")
+results
+
+knitr::kable(round(results, 3))
+```
+
+```{r}
+library(ggplot2)
+library(dplyr)
+
+make_df <- function(name, obs, pred, set) {
+  data.frame(model = name, set = set, fitted = pred, resid = obs - pred)
+}
+
+resid_df <- bind_rows(
+  make_df("1.1 GLMM, outcome only", train[[y_name]], pred1_1_train, "Train"),
+  make_df("1.1 GLMM, outcome only", test[[y_name]],  pred1_1_test,  "Test"),
+  make_df("1.2 GLMM, + economic",  train[[y_name]], pred1_2_train, "Train"),
+  make_df("1.2 GLMM, + economic",  test[[y_name]],  pred1_2_test,  "Test")
+)
+
+# 1. Residuals vs fitted
+ggplot(filter(resid_df, set == "Train"), aes(fitted, resid)) +
+  geom_point(alpha = 0.15, size = 0.8) +
+  geom_hline(yintercept = 0, colour = "red") +
+  geom_smooth(se = FALSE, colour = "blue", method = "gam") +
+  facet_wrap(~ model) +
+  labs(x = "Fitted (log asylum seekers)", y = "Residual",
+       title = "Residuals vs fitted, train") +
+  theme_minimal()
+
+# 2. QQ plot of residuals
+ggplot(filter(resid_df, set == "Train"), aes(sample = resid)) +
+  stat_qq(alpha = 0.3, size = 0.8) +
+  stat_qq_line(colour = "red") +
+  facet_wrap(~ model) +
+  labs(title = "Normal QQ plot of residuals, train") +
+  theme_minimal()
+```
+
